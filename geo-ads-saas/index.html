@@ -1,0 +1,106 @@
+<script>
+// ===== إعدادات الاتصال الآمن =====
+const API_BASE = '/api/proxy'; // لا تغيير عليه
+
+let ads = [];
+let editingAdId = null;
+let map, userMarker, adsLayer;
+
+// ===== دوال الاتصال بالبروكسي =====
+async function fetchAds() {
+  showLoading(true);
+  try {
+    const res = await fetch(`${API_BASE}?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    
+    ads = (data.ads || []).map(ad => ({
+      ...ad,
+      lat: parseFloat(ad.lat),
+      lng: parseFloat(ad.lng),
+      radius: parseInt(ad.radius) || 500
+    }));
+    
+    renderAllAds();
+    renderAdsList();
+    updateStats();
+    localStorage.setItem('geoAds_backup', JSON.stringify(ads));
+  } catch (err) {
+    console.error(err);
+    showToast('❌ فشل الاتصال بالخادم', 'error');
+    const backup = localStorage.getItem('geoAds_backup');
+    if (backup) { ads = JSON.parse(backup); renderAllAds(); renderAdsList(); }
+  }
+  showLoading(false);
+}
+
+async function syncAd(action, adData) {
+  showLoading(true);
+  try {
+    const res = await fetch(API_BASE, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...adData, action })
+    });
+    const result = await res.json();
+    if (result.error) throw new Error(result.error);
+    
+    const msg = { create:'✓ تم النشر أونلاين', update:'✓ تم التحديث أونلاين', delete:'✓ تم الحذف أونلاين' }[action];
+    showToast(msg, 'success');
+    await fetchAds();
+  } catch (err) {
+    showToast('❌ خطأ في المزامنة - تم الحفظ محلياً', 'error');
+    // Fallback محلي
+    if (action === 'create') ads.push(adData);
+    if (action === 'update') { const i = ads.findIndex(a=>a.id===adData.id); if(i!==-1) ads[i]=adData; }
+    if (action === 'delete') ads = ads.filter(a=>a.id!==adData.id);
+    localStorage.setItem('geoAds_backup', JSON.stringify(ads));
+    renderAllAds(); renderAdsList();
+  }
+  showLoading(false);
+}
+
+// ===== نموذج الإضافة/التعديل =====
+document.getElementById('adForm').addEventListener('submit', async function(e) {
+  e.preventDefault();
+  const title = document.getElementById('title').value.trim();
+  const desc = document.getElementById('desc').value.trim();
+  const phone = document.getElementById('phone').value.trim();
+  const locationInput = document.getElementById('location').value.trim();
+  const radius = parseInt(document.getElementById('radius').value);
+
+  if (!title || !phone || !locationInput) { showToast('يرجى ملء الحقول المطلوبة', 'error'); return; }
+
+  showLoading(true);
+  try {
+    const geo = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(locationInput)}&limit=1`).then(r=>r.json());
+    showLoading(false);
+    if (!geo.length) { showToast('الموقع غير موجود', 'error'); return; }
+    
+    const lat = parseFloat(geo[0].lat);
+    const lng = parseFloat(geo[0].lon);
+    
+    if (editingAdId) {
+      syncAd('update', { id: editingAdId, title, desc, phone, lat, lng, radius, updatedAt: new Date().toISOString() });
+      editingAdId = null;
+      document.querySelector('#adForm button[type="submit"]').innerHTML = '<span>➕</span> نشر الإعلان';
+    } else {
+      syncAd('create', { id: Date.now(), title, desc, phone, lat, lng, radius, createdAt: new Date().toISOString() });
+    }
+    document.getElementById('adForm').reset();
+    updateRadius();
+    map.setView([lat, lng], 15);
+  } catch {
+    showLoading(false);
+    showToast('خطأ في تحديد الموقع', 'error');
+  }
+});
+
+// ===== تحميل الخريطة والبيانات =====
+window.addEventListener('DOMContentLoaded', () => {
+  initMap();
+  fetchAds();
+  map.on('zoomend', () => document.getElementById('mapZoom').textContent = map.getZoom());
+});
+</script>
